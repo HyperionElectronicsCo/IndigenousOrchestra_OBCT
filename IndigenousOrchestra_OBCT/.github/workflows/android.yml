@@ -1,0 +1,29 @@
+name: build-android-arm64
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  core-tests:            # DSP engine + panel, native x86_64, with sanitizers
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: g++ -std=c++17 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I src tests/test_core.cpp -o test_core
+      - run: ./test_core
+
+  android-arm64:         # the real aarch64-android VST3 bundle
+    needs: core-tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch VST3 SDK
+        run: git clone --depth 1 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git "$RUNNER_TEMP/vst3sdk"
+      - name: Build bundle
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+          VST3_SDK_ROOT: ${{ runner.temp }}/vst3sdk
+        run: ./build_android.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IndigenousOrchestra_OBCT.vst3 (aarch64-android)
+          path: build-android-arm64/IndigenousOrchestra_OBCT.vst3
