@@ -1,5 +1,7 @@
 # Indigenous Orchestra's - OBCT
 
+![Indigenous Orchestra's - OBCT synthesizer front panel](docs/obct-front-panel.png)
+
 A wavetable synthesizer as a **VST3 instrument for Android ARM64 (AArch64)**.
 Original DSP and code; it follows the general architecture of big wavetable synths
 (3 wavetable oscillators, 2 filters, 4 envelopes, mod matrix, inserts) but contains no code,
