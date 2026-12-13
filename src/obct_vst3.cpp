@@ -216,7 +216,7 @@ class ObctParam : public Parameter {
   int idx_;
 };
 
-class ObctController : public EditController, public IMidiMapping {
+class ObctController : public EditControllerEx1, public IMidiMapping {
  public:
   static FUnknown* createInstance(void*) { return static_cast<IEditController*>(new ObctController()); }
 
