@@ -46,7 +46,7 @@ if(OBCT_BUILD_PLUGIN)
   # Compile the SDK's helper sources directly into the module. (We avoid the SDK's own CMake
   # because its platform detection does not know about Android.)
   set(_SDK_SRC
-    base/source/baseiids.cpp base/source/fbuffer.cpp base/source/fdebug.cpp base/source/fobject.cpp
+    base/source/baseiids.cpp base/source/fbuffer.cpp base/source/fdebug.cpp base/source/fobject.cpp base/source/timer.cpp
     base/source/fstreamer.cpp base/source/fstring.cpp base/source/updatehandler.cpp
     base/thread/source/fcondition.cpp base/thread/source/flock.cpp
     pluginterfaces/base/conststringtable.cpp pluginterfaces/base/funknown.cpp
