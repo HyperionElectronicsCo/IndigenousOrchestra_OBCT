@@ -1,0 +1,65 @@
+name: Android ARM64 VST3
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-vst3-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-tests:
+    name: Native DSP tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Configure host tests
+        run: cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release -DOBCT_BUILD_PLUGIN=OFF -DOBCT_BUILD_TOOLS=ON
+      - name: Build host tests and tools
+        run: cmake --build build-host --parallel 2
+      - name: Run tests
+        run: ctest --test-dir build-host --output-on-failure
+
+  android-arm64:
+    name: Build Android ARM64 VST3 bundle
+    needs: core-tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Locate Android NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [[ -z "$NDK" || ! -f "$NDK/build/cmake/android.toolchain.cmake" ]]; then
+            echo "::error::Android NDK not found on this runner"
+            env | grep -E 'ANDROID.*NDK' || true
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "Using NDK: $NDK"
+      - name: Fetch Steinberg VST3 SDK
+        run: git clone --depth 1 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git "$RUNNER_TEMP/vst3sdk"
+      - name: Build and verify bundle
+        env:
+          VST3_SDK_ROOT: ${{ runner.temp }}/vst3sdk
+          ANDROID_API: "26"
+          BUILD_DIR: build-android-arm64
+        run: ./build_android.sh
+      - name: Package bundle
+        run: |
+          set -euo pipefail
+          test -f build-android-arm64/IndigenousOrchestra_OBCT.vst3/Contents/aarch64-android/IndigenousOrchestra_OBCT.so
+          cd build-android-arm64
+          zip -qr ../IndigenousOrchestra_OBCT-Android-ARM64.zip IndigenousOrchestra_OBCT.vst3
+      - uses: actions/upload-artifact@v6
+        with:
+          name: IndigenousOrchestra_OBCT-Android-ARM64
+          path: IndigenousOrchestra_OBCT-Android-ARM64.zip
+          if-no-files-found: error
+          retention-days: 30
