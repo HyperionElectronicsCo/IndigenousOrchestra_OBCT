@@ -1,0 +1,88 @@
+name: OBCT Android ARM64 build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: obct-android-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-tests:
+    name: Native DSP regression tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Configure
+        run: cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release -DOBCT_BUILD_PLUGIN=OFF -DOBCT_BUILD_TOOLS=ON
+      - name: Compile tests
+        run: cmake --build build-host --parallel 2
+      - name: Run tests
+        run: ctest --test-dir build-host --output-on-failure
+
+  android-arm64:
+    name: Compile and package Android ARM64 VST3
+    needs: native-tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build zip
+      - name: Configure Android NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [[ -z "$NDK" || ! -f "$NDK/build/cmake/android.toolchain.cmake" ]]; then
+            echo "::error::Runner Android NDK not found"
+            env | grep -E 'ANDROID.*NDK' || true
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "NDK=$NDK"
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" --version
+      - name: Fetch Steinberg VST3 SDK
+        run: git clone --depth 1 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git "$RUNNER_TEMP/vst3sdk"
+      - name: Confirm required timer source exists
+        run: test -f "$RUNNER_TEMP/vst3sdk/base/source/timer.cpp"
+      - name: Compile Android ARM64 bundle
+        env:
+          VST3_SDK_ROOT: ${{ runner.temp }}/vst3sdk
+          ANDROID_API: "26"
+          BUILD_DIR: build-android-arm64
+        run: ./build_android.sh
+      - name: Verify ELF and VST3 bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          SO="build-android-arm64/IndigenousOrchestra_OBCT.vst3/Contents/aarch64-android/IndigenousOrchestra_OBCT.so"
+          test -s "$SO"
+          READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          NM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          "$READELF" -h "$SO" | grep -q 'ELF64'
+          "$READELF" -h "$SO" | grep -q 'AArch64'
+          "$READELF" -h "$SO" | grep -q 'DYN'
+          SYMBOLS="$("$NM" -D --defined-only "$SO")"
+          for symbol in GetPluginFactory ModuleEntry ModuleExit; do
+            grep -Eq " T ${symbol}$" <<<"$SYMBOLS"
+          done
+          "$READELF" -lW "$SO" | awk '$1=="LOAD" { if (strtonum("0x"$NF) < 16384) exit 1; found=1 } END { if (!found) exit 1 }'
+          echo "Verified Android ARM64 ELF, VST3 exports and 16 KB LOAD alignment."
+      - name: Package VST3
+        run: |
+          cd build-android-arm64
+          zip -qr ../IndigenousOrchestra_OBCT-Android-ARM64.zip IndigenousOrchestra_OBCT.vst3
+          unzip -l ../IndigenousOrchestra_OBCT-Android-ARM64.zip
+      - uses: actions/upload-artifact@v6
+        with:
+          name: IndigenousOrchestra_OBCT-Android-ARM64
+          path: IndigenousOrchestra_OBCT-Android-ARM64.zip
+          if-no-files-found: error
+          retention-days: 30
