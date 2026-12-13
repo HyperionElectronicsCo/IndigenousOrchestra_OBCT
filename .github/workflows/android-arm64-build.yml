@@ -73,7 +73,16 @@ jobs:
           for symbol in GetPluginFactory ModuleEntry ModuleExit; do
             grep -Eq " T ${symbol}$" <<<"$SYMBOLS"
           done
-          "$READELF" -lW "$SO" | awk '$1=="LOAD" { if (strtonum("0x"$NF) < 16384) exit 1; found=1 } END { if (!found) exit 1 }'
+          python3 - "$READELF" "$SO" <<'PY'
+          import re, subprocess, sys
+          output = subprocess.check_output([sys.argv[1], "-lW", sys.argv[2]], text=True)
+          loads = [int(m.group(1), 16) for line in output.splitlines()
+                   if line.split() and line.split()[0] == "LOAD"
+                   for m in [re.search(r"0x([0-9a-fA-F]+)$", line)] if m]
+          if not loads or any(value < 0x4000 for value in loads):
+              raise SystemExit("LOAD segment alignment is below 16 KB or unavailable")
+          print("LOAD segment alignment:", [hex(x) for x in loads]) 
+          PY
           echo "Verified Android ARM64 ELF, VST3 exports and 16 KB LOAD alignment."
       - name: Package VST3
         run: |
