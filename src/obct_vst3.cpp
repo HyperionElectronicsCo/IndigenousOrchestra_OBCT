@@ -270,11 +270,11 @@ class ObctController : public EditControllerEx1, public IMidiMapping {
     }
   }
 
-  OBJ_METHODS(ObctController, EditController)
+  OBJ_METHODS(ObctController, EditControllerEx1)
   DEFINE_INTERFACES
     DEF_INTERFACE(IMidiMapping)
-  END_DEFINE_INTERFACES(EditController)
-  DELEGATE_REFCOUNT(EditController)
+  END_DEFINE_INTERFACES(EditControllerEx1)
+  DELEGATE_REFCOUNT(EditControllerEx1)
 };
 
 }  // namespace
