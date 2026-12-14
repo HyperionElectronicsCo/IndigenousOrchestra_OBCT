@@ -104,6 +104,20 @@ the complete automatable parameter set, CLAP state save/restore, and the OBCT br
 host extension described above. The custom panel extension is not part of the CLAP standard;
 the host must explicitly implement it.
 
+The version-1 extension structure is intentionally small and C-ABI compatible:
+- `get_size(plugin, &width, &height)` returns 1200 x 620.
+- `render_rgba(plugin, pixels, pixel_capacity)` fills a caller-owned `uint32_t` buffer.
+  Capacity is measured in pixels, not bytes.
+- `parameter_count`, `parameter_info`, and `parameter_value` expose the CLAP parameter
+  table and a lock-free snapshot used by the renderer.
+- `hit_test(plugin, x, y, &param_id)` maps panel knob coordinates to parameter IDs.
+- `value_from_drag(plugin, param_id, starting_plain_value, delta_y, &new_plain_value)`
+  converts vertical drag distance to a plain parameter value (drag upward to increase).
+
+For every UI edit, the host should enqueue a normal CLAP parameter-value event and request a
+panel redraw. This keeps automation, saved state, the renderer snapshot, and the DSP parameter
+path in sync. The extension does not write into the DSP object from the UI thread.
+
 Build a desktop CLAP module (CMake fetches the pinned CLAP headers):
 
 ```bash
