@@ -106,3 +106,24 @@ if(OBCT_BUILD_TOOLS AND NOT ANDROID)
   enable_testing()
   add_test(NAME obct_core COMMAND obct_test)
 endif()
+
+
+option(OBCT_BUILD_CLAP "Build the CLAP module (no Steinberg SDK required)" OFF)
+if(OBCT_BUILD_CLAP)
+  include(FetchContent)
+  FetchContent_Declare(clap
+    GIT_REPOSITORY https://github.com/free-audio/clap.git
+    GIT_TAG 1.2.7
+    GIT_SHALLOW TRUE)
+  FetchContent_MakeAvailable(clap)
+  add_library(ObctClap MODULE src/obct_clap.cpp)
+  target_include_directories(ObctClap PRIVATE src \${clap_SOURCE_DIR}/include)
+  target_compile_features(ObctClap PRIVATE cxx_std_17)
+  target_compile_options(ObctClap PRIVATE -Wall -Wextra -Wpedantic -ffunction-sections -fdata-sections)
+  set_target_properties(ObctClap PROPERTIES PREFIX "" SUFFIX ".clap"
+    OUTPUT_NAME "\${OBCT_BUNDLE_NAME}" CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  target_link_options(ObctClap PRIVATE -Wl,--gc-sections)
+  if(ANDROID)
+    target_link_options(ObctClap PRIVATE -Wl,-z,max-page-size=16384)
+  endif()
+endif()
