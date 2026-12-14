@@ -1,7 +1,9 @@
 #include "obct_branding.h"
 #include "obct_synth.h"
+#include "obct_panel.h"
 #include <clap/clap.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -9,7 +11,16 @@
 
 namespace {
 constexpr char kId[] = "com.hyperionelectronics.obct";
-struct Instance { const clap_host_t *host = nullptr; obct::Synth synth; bool active = false; };
+struct Instance {
+  const clap_host_t *host = nullptr;
+  obct::Synth synth;
+  std::atomic<float> panelValues[obct::kNumParams];
+  bool active = false;
+  Instance() {
+    for (int i = 0; i < obct::kNumParams; ++i)
+      panelValues[i].store(obct::kParamTable[i].defV, std::memory_order_relaxed);
+  }
+};
 
 bool writeBytes(const clap_ostream_t *s, const void *p, uint64_t n) {
   auto b = static_cast<const uint8_t *>(p);
@@ -30,7 +41,12 @@ void event(Instance *x, const clap_event_header_t *h) {
     else x->synth.noteOff(e->key);
   } else if (h->type == CLAP_EVENT_PARAM_VALUE && h->size >= sizeof(clap_event_param_value_t)) {
     auto e = reinterpret_cast<const clap_event_param_value_t *>(h);
-    if (e->param_id < obct::kNumParams) x->synth.setParam(static_cast<int>(e->param_id), static_cast<float>(e->value));
+    if (e->param_id < obct::kNumParams) {
+      const int id = static_cast<int>(e->param_id);
+      const float value = static_cast<float>(e->value);
+      x->synth.setParam(id, value);
+      x->panelValues[id].store(value, std::memory_order_relaxed);
+    }
   } else if (h->type == CLAP_EVENT_MIDI && h->size >= sizeof(clap_event_midi_t)) {
     auto e = reinterpret_cast<const clap_event_midi_t *>(h);
     uint8_t st=e->data[0]&0xF0, a=e->data[1], b=e->data[2];
@@ -119,15 +135,61 @@ bool loadState(const clap_plugin_t *p,const clap_istream_t *s){
   auto x=static_cast<Instance *>(p->plugin_data);uint32_t ver=0,n=0;
   if(!readBytes(s,&ver,4)||ver!=1||!readBytes(s,&n,4)||n!=obct::kNumParams)return false;
   float v[obct::kNumParams];if(!readBytes(s,v,sizeof(v)))return false;
-  for(int i=0;i<obct::kNumParams;++i)x->synth.setParam(i,v[i],true);
+  for(int i=0;i<obct::kNumParams;++i) {
+    x->synth.setParam(i,v[i],true);
+    x->panelValues[i].store(v[i], std::memory_order_relaxed);
+  }
   if(x->host&&x->host->request_callback)x->host->request_callback(x->host);return true;
 }
+
 const clap_plugin_state_t stateExt={saveState,loadState};
+
+// Host bridge for the branded OBCT panel. This is deliberately a separate extension:
+// Android has no standard CLAP native-window API, so an Android host can render the
+// same RGBA framebuffer into its own surface while retaining normal CLAP parameter
+// events for automation and thread-safe parameter changes.
+struct ObctPanelExt {
+  void (*get_size)(const clap_plugin_t *, uint32_t *, uint32_t *);
+  bool (*render_rgba)(const clap_plugin_t *, uint32_t *, uint64_t);
+  uint32_t (*parameter_count)(const clap_plugin_t *);
+  bool (*parameter_info)(const clap_plugin_t *, uint32_t, clap_param_info_t *);
+  bool (*parameter_value)(const clap_plugin_t *, uint32_t, double *);
+};
+void panelSize(const clap_plugin_t *, uint32_t *w, uint32_t *h) {
+  if (w) *w = static_cast<uint32_t>(obct::panel::kWidth);
+  if (h) *h = static_cast<uint32_t>(obct::panel::kHeight);
+}
+bool panelRender(const clap_plugin_t *p, uint32_t *pixels, uint64_t capacity) {
+  if (!p || !pixels || capacity < static_cast<uint64_t>(obct::panel::kWidth) *
+                                      static_cast<uint64_t>(obct::panel::kHeight))
+    return false;
+  auto *x = static_cast<Instance *>(p->plugin_data);
+  float values[obct::kNumParams];
+  for (int i = 0; i < obct::kNumParams; ++i)
+    values[i] = x->panelValues[i].load(std::memory_order_relaxed);
+  obct::panel::render(pixels, values);
+  return true;
+}
+uint32_t panelParamCount(const clap_plugin_t *) { return obct::kNumParams; }
+bool panelParamInfo(const clap_plugin_t *p, uint32_t id, clap_param_info_t *v) {
+  return paramInfo(p, id, v);
+}
+bool panelParamValue(const clap_plugin_t *p, uint32_t id, double *v) {
+  if (!p || !v || id >= obct::kNumParams) return false;
+  *v = static_cast<Instance *>(p->plugin_data)->panelValues[id].load(std::memory_order_relaxed);
+  return true;
+}
+const ObctPanelExt panelExt = {
+  panelSize, panelRender, panelParamCount, panelParamInfo, panelParamValue
+};
+
 const void *getExt(const clap_plugin_t *,const char *id){
   if(!std::strcmp(id,CLAP_EXT_AUDIO_PORTS))return &audioExt;
   if(!std::strcmp(id,CLAP_EXT_NOTE_PORTS))return &noteExt;
   if(!std::strcmp(id,CLAP_EXT_PARAMS))return &paramsExt;
-  if(!std::strcmp(id,CLAP_EXT_STATE))return &stateExt;return nullptr;
+  if(!std::strcmp(id,CLAP_EXT_STATE))return &stateExt;
+  if(!std::strcmp(id,"com.hyperionelectronics.obct.panel/1"))return &panelExt;
+  return nullptr;
 }
 void mainThread(const clap_plugin_t *){}
 const char *const features[]={CLAP_PLUGIN_FEATURE_INSTRUMENT,CLAP_PLUGIN_FEATURE_SYNTHESIZER,CLAP_PLUGIN_FEATURE_STEREO,nullptr};
