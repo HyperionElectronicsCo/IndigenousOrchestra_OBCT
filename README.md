@@ -54,12 +54,17 @@ at the top of `CMakeLists.txt`.
 * **`aarch64-android` is not an architecture folder defined by the VST3 spec** (it defines
   `x86_64-linux`, `aarch64-linux`, ...). A host will only find this folder if it was written to look for
   that name, and Android has no standard plug-in scan path, so the host app must be written to load it.
-* **There is no plug-in GUI inside the `.so`.** VST3 defines window embedding for Windows, macOS, iOS
-  and X11 only — nothing for Android. The host shows the plug-in name and a generic parameter list.
-  To still have the OBCT branding on a real panel, `src/obct_panel.h` renders the full front panel —
-  **"INDIGENOUS ORCHESTRA'S - OBCT" in the top-right corner** — into an RGBA framebuffer
-  (`obct::panel::render(pixels, plainValues)`, 1200x620, byte order R,G,B,A = Android
-  `RGBA_8888`). Blit it from whatever surface your host provides. Previews: `docs/panel_*.png`.
+* **Android panel integration:** the CLAP module exposes the custom host extension
+  `com.hyperionelectronics.obct.panel/1`. Android has no standard CLAP native-window API, so
+  Honeydew or another Android CLAP host must query this extension and draw its 1200x620 RGBA
+  framebuffer into the host's plugin surface. The extension provides the framebuffer, dimensions,
+  all parameter metadata/current values, knob hit-testing, and drag-to-value conversion. Parameter
+  changes should be sent back through ordinary CLAP parameter events so host automation and the
+  audio thread remain authoritative. The framebuffer uses R,G,B,A byte order and matches Android
+  `RGBA_8888`. A generic CLAP host that does not implement this OBCT-specific extension will still
+  show its generic parameter view. Previews: `docs/panel_*.png`.
+* **VST3 GUI:** the VST3 wrapper still has no native editor window. Its existing renderer can be
+  integrated by a host-specific bridge; standard Android VST3 has no native-window API.
 * The class IDs in `obct_vst3.cpp` are placeholders encoding "OBCT"; generate your own before publishing.
 
 ## Instrument
@@ -95,7 +100,9 @@ Host-side tests without any SDK:
 
 OBCT also provides a native CLAP instrument wrapper sharing the same DSP engine and
 parameter table as the VST3 build. It exposes stereo audio output, CLAP/MIDI note input,
-the complete automatable parameter set, and CLAP state save/restore.
+the complete automatable parameter set, CLAP state save/restore, and the OBCT branded-panel
+host extension described above. The custom panel extension is not part of the CLAP standard;
+the host must explicitly implement it.
 
 Build a desktop CLAP module (CMake fetches the pinned CLAP headers):
 

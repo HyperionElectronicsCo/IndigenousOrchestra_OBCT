@@ -154,6 +154,8 @@ struct ObctPanelExt {
   uint32_t (*parameter_count)(const clap_plugin_t *);
   bool (*parameter_info)(const clap_plugin_t *, uint32_t, clap_param_info_t *);
   bool (*parameter_value)(const clap_plugin_t *, uint32_t, double *);
+  bool (*hit_test)(const clap_plugin_t *, double, double, uint32_t *);
+  bool (*value_from_drag)(const clap_plugin_t *, uint32_t, double, double, double *);
 };
 void panelSize(const clap_plugin_t *, uint32_t *w, uint32_t *h) {
   if (w) *w = static_cast<uint32_t>(obct::panel::kWidth);
@@ -179,8 +181,69 @@ bool panelParamValue(const clap_plugin_t *p, uint32_t id, double *v) {
   *v = static_cast<Instance *>(p->plugin_data)->panelValues[id].load(std::memory_order_relaxed);
   return true;
 }
+
+bool panelHitTest(const clap_plugin_t *, double x, double y, uint32_t *paramId) {
+  if (!paramId || x < 0.0 || y < 0.0 ||
+      x >= obct::panel::kWidth || y >= obct::panel::kHeight) return false;
+  auto hit = [&](int cx, int top, int id) {
+    const double dx = x - static_cast<double>(cx);
+    const double dy = y - static_cast<double>(top + 21);
+    if (dx * dx + dy * dy > 22.0 * 22.0) return false;
+    *paramId = static_cast<uint32_t>(id);
+    return true;
+  };
+  const int oscIds[6] = {obct::P_Osc1Level, obct::P_Osc1Pos, obct::P_Osc1Coarse,
+                         obct::P_Osc1Fine, obct::P_Osc1Warp, obct::P_Osc1Detune};
+  const int oscW = (obct::panel::kWidth - 36 - 28) / 3;
+  const int oscCol = (oscW - 24) / 3;
+  for (int o = 0; o < 3; ++o) {
+    const int cardX = 18 + o * (oscW + 14);
+    for (int k = 0; k < 6; ++k)
+      if (hit(cardX + 12 + oscCol / 2 + (k % 3) * oscCol,
+              74 + 66 + (k / 3) * 80, oscIds[k] + o * obct::kOscStride)) return true;
+  }
+  const int rowB = 74 + 232 + 14;
+  const int filterW = 392, filterCol = (filterW - 24) / 4;
+  const int filterIds[4] = {obct::P_F1Cutoff, obct::P_F1Res, obct::P_F1Drive, obct::P_F1Keytrack};
+  for (int f = 0; f < 2; ++f) {
+    const int cardX = 18 + f * (filterW + 14);
+    for (int k = 0; k < 4; ++k)
+      if (hit(cardX + 12 + filterCol / 2 + k * filterCol, rowB + 34,
+              filterIds[k] + f * obct::kFiltStride)) return true;
+  }
+  const int env1X = 18 + 2 * (filterW + 14);
+  const int envW = obct::panel::kWidth - 36 - 28 - 2 * filterW;
+  const int envCol = (envW - 24) / 4;
+  for (int k = 0; k < 4; ++k)
+    if (hit(env1X + 12 + envCol / 2 + k * envCol, rowB + 34,
+            obct::P_Env1Attack + k)) return true;
+
+  const int rowC = rowB + 130 + 14;
+  for (int k = 0; k < 4; ++k)
+    if (hit(18 + 12 + envCol / 2 + k * envCol, rowC + 34,
+            obct::P_Env2Attack + k)) return true;
+  const int fxX = 18 + 352 + 14 + 440 + 14;
+  const int fxW = obct::panel::kWidth - 36 - 28 - 352 - 440;
+  const int fxCol = (fxW - 24) / 5;
+  const int fxIds[5] = {obct::P_DlyTime, obct::P_DlyFeedback, obct::P_DlyMix,
+                        obct::P_RevSize, obct::P_RevMix};
+  for (int k = 0; k < 5; ++k)
+    if (hit(fxX + 12 + fxCol / 2 + k * fxCol, rowC + 34, fxIds[k])) return true;
+  return false;
+}
+bool panelValueFromDrag(const clap_plugin_t *, uint32_t id, double startValue,
+                        double deltaY, double *result) {
+  if (!result || id >= obct::kNumParams) return false;
+  const auto &param = obct::kParamTable[id];
+  const float start = obct::clampf(static_cast<float>(startValue), param.minV, param.maxV);
+  const float normalized = obct::clampf(obct::plainToNorm(static_cast<int>(id), start) -
+                                        static_cast<float>(deltaY / 180.0), 0.0f, 1.0f);
+  *result = obct::normToPlain(static_cast<int>(id), normalized);
+  return true;
+}
 const ObctPanelExt panelExt = {
-  panelSize, panelRender, panelParamCount, panelParamInfo, panelParamValue
+  panelSize, panelRender, panelParamCount, panelParamInfo, panelParamValue,
+  panelHitTest, panelValueFromDrag
 };
 
 const void *getExt(const clap_plugin_t *,const char *id){
