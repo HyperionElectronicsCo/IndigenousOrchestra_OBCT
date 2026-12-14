@@ -1,6 +1,8 @@
 name: OBCT CLAP builds
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [feature/clap-plugin]
   workflow_dispatch:
