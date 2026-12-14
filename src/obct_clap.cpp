@@ -130,10 +130,10 @@ const void *getExt(const clap_plugin_t *,const char *id){
   if(!std::strcmp(id,CLAP_EXT_STATE))return &stateExt;return nullptr;
 }
 void mainThread(const clap_plugin_t *){}
+const char *const features[]={CLAP_PLUGIN_FEATURE_INSTRUMENT,CLAP_PLUGIN_FEATURE_SYNTHESIZER,CLAP_PLUGIN_FEATURE_STEREO,nullptr};
 const clap_plugin_descriptor_t desc={CLAP_VERSION,kId,OBCT_PLUGIN_NAME,OBCT_VENDOR_NAME,
  "https://github.com/HyperionElectronicsCo/IndigenousOrchestra_OBCT","","",OBCT_VERSION_STR,
- "Three-oscillator wavetable instrument with filters, modulation and effects.",
- nullptr,nullptr};
+ "Three-oscillator wavetable instrument with filters, modulation and effects.",features};
 const clap_plugin_t pluginTemplate={&desc,nullptr,init,destroy,activate,deactivate,start,stop,reset,process,getExt,mainThread};
 const clap_plugin_t *create(const clap_plugin_factory_t *,const clap_host_t *host,const char *id){
   if(!host||std::strcmp(id,kId))return nullptr;auto x=new(std::nothrow) Instance();if(!x)return nullptr;
