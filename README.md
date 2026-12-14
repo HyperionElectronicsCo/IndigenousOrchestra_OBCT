@@ -89,3 +89,22 @@ tests/test_core.cpp     native test suite        tools/render_demo.cpp  offline 
 
 Host-side tests without any SDK:
 `g++ -std=c++17 -O2 -I src tests/test_core.cpp -o test_core && ./test_core`
+
+
+## CLAP builds
+
+OBCT also provides a native CLAP instrument wrapper sharing the same DSP engine and
+parameter table as the VST3 build. It exposes stereo audio output, CLAP/MIDI note input,
+the complete automatable parameter set, and CLAP state save/restore.
+
+Build a desktop CLAP module (CMake fetches the pinned CLAP headers):
+
+```bash
+cmake -S . -B build-clap -DOBCT_BUILD_PLUGIN=OFF -DOBCT_BUILD_CLAP=ON -DOBCT_BUILD_TOOLS=OFF
+cmake --build build-clap --parallel
+```
+
+The module is `IndigenousOrchestra_OBCT.clap`. The CLAP workflow builds Linux x86-64
+and Android ARM64 variants and publishes separate downloadable artifacts. Android
+installation and scanning are host-specific; the host must support CLAP modules on
+Android and load the ARM64 binary.
