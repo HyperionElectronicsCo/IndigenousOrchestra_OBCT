@@ -1,0 +1,149 @@
+#include "obct_branding.h"
+#include "obct_synth.h"
+#include <clap/clap.h>
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <new>
+
+namespace {
+constexpr char kId[] = "com.hyperionelectronics.obct";
+struct Instance { const clap_host_t *host = nullptr; obct::Synth synth; bool active = false; };
+
+bool writeBytes(const clap_ostream_t *s, const void *p, uint64_t n) {
+  auto b = static_cast<const uint8_t *>(p);
+  while (n) { auto k = s->write(s, b, n); if (k <= 0) return false; b += k; n -= static_cast<uint64_t>(k); }
+  return true;
+}
+bool readBytes(const clap_istream_t *s, void *p, uint64_t n) {
+  auto b = static_cast<uint8_t *>(p);
+  while (n) { auto k = s->read(s, b, n); if (k <= 0) return false; b += k; n -= static_cast<uint64_t>(k); }
+  return true;
+}
+void event(Instance *x, const clap_event_header_t *h) {
+  if (!h || h->space_id != CLAP_CORE_EVENT_SPACE_ID) return;
+  if ((h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF) && h->size >= sizeof(clap_event_note_t)) {
+    auto e = reinterpret_cast<const clap_event_note_t *>(h);
+    if (e->key < 0 || e->key > 127) return;
+    if (h->type == CLAP_EVENT_NOTE_ON && e->velocity > 0) x->synth.noteOn(e->key, static_cast<float>(e->velocity));
+    else x->synth.noteOff(e->key);
+  } else if (h->type == CLAP_EVENT_PARAM_VALUE && h->size >= sizeof(clap_event_param_value_t)) {
+    auto e = reinterpret_cast<const clap_event_param_value_t *>(h);
+    if (e->param_id < obct::kNumParams) x->synth.setParam(static_cast<int>(e->param_id), static_cast<float>(e->value));
+  } else if (h->type == CLAP_EVENT_MIDI && h->size >= sizeof(clap_event_midi_t)) {
+    auto e = reinterpret_cast<const clap_event_midi_t *>(h);
+    uint8_t st=e->data[0]&0xF0, a=e->data[1], b=e->data[2];
+    if (st==0x90 && b) x->synth.noteOn(a,b/127.f);
+    else if (st==0x80 || (st==0x90 && !b)) x->synth.noteOff(a);
+    else if (st==0xB0 && a==1) x->synth.setParam(obct::P_ModWheel,b/127.f);
+    else if (st==0xB0 && a==64) x->synth.setParam(obct::P_SustainPedal,b>=64?1.f:0.f);
+    else if (st==0xE0) x->synth.setParam(obct::P_PitchBend,((int(a)|(int(b)<<7))-8192)/8192.f);
+    else if (st==0xD0) x->synth.setParam(obct::P_Aftertouch,a/127.f);
+  }
+}
+bool init(const clap_plugin_t *) { return true; }
+void destroy(const clap_plugin_t *p) { delete static_cast<Instance *>(p->plugin_data); delete p; }
+bool activate(const clap_plugin_t *p,double sr,uint32_t,uint32_t block) {
+  auto x=static_cast<Instance *>(p->plugin_data); if(sr<8000||sr>384000||!block)return false;
+  x->synth.prepare(sr,static_cast<int>(block)); x->active=true; return true;
+}
+void deactivate(const clap_plugin_t *p) { static_cast<Instance *>(p->plugin_data)->active=false; }
+bool start(const clap_plugin_t *) { return true; }
+void stop(const clap_plugin_t *) {}
+void reset(const clap_plugin_t *p) { static_cast<Instance *>(p->plugin_data)->synth.reset(); }
+clap_process_status process(const clap_plugin_t *p,const clap_process_t *q) {
+  auto x=static_cast<Instance *>(p->plugin_data);
+  if(!x->active||!q||q->audio_outputs_count<1||!q->audio_outputs||
+     q->audio_outputs[0].channel_count<2||!q->audio_outputs[0].data32||
+     !q->audio_outputs[0].data32[0]||!q->audio_outputs[0].data32[1]) return CLAP_PROCESS_ERROR;
+  float *l=q->audio_outputs[0].data32[0],*r=q->audio_outputs[0].data32[1];
+  auto evs=q->in_events; uint32_t count=evs?evs->size(evs):0,ei=0,pos=0;
+  while(pos<q->frames_count) {
+    const clap_event_header_t *e=nullptr;
+    while(evs&&ei<count) { e=evs->get(evs,ei); if(!e||e->time>pos)break; event(x,e); ++ei; }
+    e=(evs&&ei<count)?evs->get(evs,ei):nullptr;
+    uint32_t end=e?std::min(q->frames_count,e->time):q->frames_count;
+    if(end<=pos) { if(e){event(x,e);++ei;continue;} break; }
+    x->synth.process(l+pos,r+pos,static_cast<int>(end-pos)); pos=end;
+  }
+  q->audio_outputs[0].constant_mask=0; return CLAP_PROCESS_CONTINUE;
+}
+uint32_t audioCount(const clap_plugin_t *,bool input){return input?0u:1u;}
+bool audioInfo(const clap_plugin_t *,uint32_t i,bool input,clap_audio_port_info_t *v){
+  if(input||i||!v)return false; std::memset(v,0,sizeof(*v));v->id=0;
+  std::snprintf(v->name,sizeof(v->name),"Stereo Out");v->flags=CLAP_AUDIO_PORT_IS_MAIN;
+  v->channel_count=2;v->port_type=CLAP_PORT_STEREO;return true;
+}
+const clap_plugin_audio_ports_t audioExt={audioCount,audioInfo};
+uint32_t noteCount(const clap_plugin_t *,bool input){return input?1u:0u;}
+bool noteInfo(const clap_plugin_t *,uint32_t i,bool input,clap_note_port_info_t *v){
+  if(!input||i||!v)return false;std::memset(v,0,sizeof(*v));v->id=0;
+  std::snprintf(v->name,sizeof(v->name),"MIDI In");
+  v->supported_dialects=CLAP_NOTE_DIALECT_CLAP|CLAP_NOTE_DIALECT_MIDI;
+  v->preferred_dialect=CLAP_NOTE_DIALECT_CLAP;return true;
+}
+const clap_plugin_note_ports_t noteExt={noteCount,noteInfo};
+uint32_t paramCount(const clap_plugin_t *){return obct::kNumParams;}
+bool paramInfo(const clap_plugin_t *,uint32_t id,clap_param_info_t *v){
+  if(!v||id>=obct::kNumParams)return false;const auto &p=obct::kParamTable[id];
+  std::memset(v,0,sizeof(*v));v->id=id;std::snprintf(v->name,sizeof(v->name),"%s",p.name);
+  std::snprintf(v->module,sizeof(v->module),"%s",obct::kGroupNames[p.group]);
+  v->flags=CLAP_PARAM_IS_AUTOMATABLE;if(p.flags&1)v->flags|=CLAP_PARAM_IS_HIDDEN;
+  if(p.steps>0)v->flags|=CLAP_PARAM_IS_STEPPED;if(p.choices)v->flags|=CLAP_PARAM_IS_ENUM;
+  v->min_value=p.minV;v->max_value=p.maxV;v->default_value=p.defV;return true;
+}
+bool paramValue(const clap_plugin_t *p,clap_id id,double *v){
+  if(!v||id>=obct::kNumParams)return false;*v=static_cast<Instance *>(p->plugin_data)->synth.getParam(id);return true;
+}
+bool paramText(const clap_plugin_t *,clap_id id,double value,char *out,uint32_t cap){
+  if(id>=obct::kNumParams||!out||!cap)return false;
+  obct::formatParam(static_cast<int>(id),static_cast<float>(value),out,cap);return true;
+}
+bool paramParse(const clap_plugin_t *,clap_id id,const char *s,double *v){
+  if(id>=obct::kNumParams||!s||!v)return false;const auto &p=obct::kParamTable[id];
+  if(p.choices)for(int i=0;i<=p.steps;++i)if(!std::strcmp(s,p.choices[i])){*v=p.minV+i;return true;}
+  char *end=nullptr;double n=std::strtod(s,&end);if(end==s)return false;
+  *v=std::max<double>(p.minV,std::min<double>(p.maxV,n));return true;
+}
+void paramFlush(const clap_plugin_t *p,const clap_input_events_t *es,const clap_output_events_t *){
+  auto x=static_cast<Instance *>(p->plugin_data);if(es)for(uint32_t i=0;i<es->size(es);++i)event(x,es->get(es,i));
+}
+const clap_plugin_params_t paramsExt={paramCount,paramInfo,paramValue,paramText,paramParse,paramFlush};
+bool saveState(const clap_plugin_t *p,const clap_ostream_t *s){
+  auto x=static_cast<Instance *>(p->plugin_data);uint32_t ver=1,n=obct::kNumParams;
+  if(!writeBytes(s,&ver,4)||!writeBytes(s,&n,4))return false;
+  for(int i=0;i<obct::kNumParams;++i){float v=x->synth.getParam(i);if(!writeBytes(s,&v,4))return false;}return true;
+}
+bool loadState(const clap_plugin_t *p,const clap_istream_t *s){
+  auto x=static_cast<Instance *>(p->plugin_data);uint32_t ver=0,n=0;
+  if(!readBytes(s,&ver,4)||ver!=1||!readBytes(s,&n,4)||n!=obct::kNumParams)return false;
+  float v[obct::kNumParams];if(!readBytes(s,v,sizeof(v)))return false;
+  for(int i=0;i<obct::kNumParams;++i)x->synth.setParam(i,v[i],true);
+  if(x->host&&x->host->request_callback)x->host->request_callback(x->host);return true;
+}
+const clap_plugin_state_t stateExt={saveState,loadState};
+const void *getExt(const clap_plugin_t *,const char *id){
+  if(!std::strcmp(id,CLAP_EXT_AUDIO_PORTS))return &audioExt;
+  if(!std::strcmp(id,CLAP_EXT_NOTE_PORTS))return &noteExt;
+  if(!std::strcmp(id,CLAP_EXT_PARAMS))return &paramsExt;
+  if(!std::strcmp(id,CLAP_EXT_STATE))return &stateExt;return nullptr;
+}
+void mainThread(const clap_plugin_t *){}
+const clap_plugin_descriptor_t desc={CLAP_VERSION,kId,OBCT_PLUGIN_NAME,OBCT_VENDOR_NAME,
+ "https://github.com/HyperionElectronicsCo/IndigenousOrchestra_OBCT","","",OBCT_VERSION_STR,
+ "Three-oscillator wavetable instrument with filters, modulation and effects.",
+ nullptr,nullptr};
+const clap_plugin_t pluginTemplate={&desc,init,destroy,activate,deactivate,start,stop,reset,process,getExt,mainThread,nullptr};
+const clap_plugin_t *create(const clap_plugin_factory_t *,const clap_host_t *host,const char *id){
+  if(!host||std::strcmp(id,kId))return nullptr;auto x=new(std::nothrow) Instance();if(!x)return nullptr;
+  x->host=host;auto p=new(std::nothrow) clap_plugin_t(pluginTemplate);if(!p){delete x;return nullptr;}p->plugin_data=x;return p;
+}
+uint32_t factoryCount(const clap_plugin_factory_t *){return 1;}
+const clap_plugin_descriptor_t *factoryDesc(const clap_plugin_factory_t *,uint32_t i){return i?nullptr:&desc;}
+const clap_plugin_t *factoryCreate(const clap_plugin_factory_t *f,const clap_host_t *h,const char *id){return create(f,h,id);}
+const clap_plugin_factory_t factory={factoryCount,factoryDesc,factoryCreate};
+bool entryInit(const char *){return true;} void entryDeinit(){}
+const void *entryFactory(const char *id){return !std::strcmp(id,CLAP_PLUGIN_FACTORY_ID)?&factory:nullptr;}
+}
+extern "C" CLAP_EXPORT const clap_plugin_entry_t clap_entry={CLAP_VERSION,entryInit,entryDeinit,entryFactory};
