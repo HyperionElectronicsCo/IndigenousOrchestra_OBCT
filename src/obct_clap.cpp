@@ -70,9 +70,15 @@ void stop(const clap_plugin_t *) {}
 void reset(const clap_plugin_t *p) { static_cast<Instance *>(p->plugin_data)->synth.reset(); }
 clap_process_status process(const clap_plugin_t *p,const clap_process_t *q) {
   auto x=static_cast<Instance *>(p->plugin_data);
-  if(!x->active||!q||q->audio_outputs_count<1||!q->audio_outputs||
-     q->audio_outputs[0].channel_count<2||!q->audio_outputs[0].data32||
-     !q->audio_outputs[0].data32[0]||!q->audio_outputs[0].data32[1]) return CLAP_PROCESS_ERROR;
+  // Hosts may issue a zero-frame flush or a transient process call while
+  // activating/deactivating. Those are not fatal plugin errors: reporting
+  // CLAP_PROCESS_ERROR makes several hosts stop the instance permanently.
+  if (!x || !q || !x->active || q->frames_count == 0)
+    return CLAP_PROCESS_CONTINUE;
+  if (q->audio_outputs_count < 1 || !q->audio_outputs ||
+      q->audio_outputs[0].channel_count < 2 || !q->audio_outputs[0].data32 ||
+      !q->audio_outputs[0].data32[0] || !q->audio_outputs[0].data32[1])
+    return CLAP_PROCESS_CONTINUE;
   float *l=q->audio_outputs[0].data32[0],*r=q->audio_outputs[0].data32[1];
   auto evs=q->in_events; uint32_t count=evs?evs->size(evs):0,ei=0,pos=0;
   while(pos<q->frames_count) {

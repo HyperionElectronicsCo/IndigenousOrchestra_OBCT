@@ -79,23 +79,10 @@ class ObctProcessor : public AudioEffect {
   }
 
   tresult PLUGIN_API process(ProcessData& data) SMTG_OVERRIDE {
-    // --- parameter changes (last point of each queue; the core smooths them) ---
-    if (data.inputParameterChanges) {
-      const int32 n = data.inputParameterChanges->getParameterCount();
-      for (int32 i = 0; i < n; ++i) {
-        IParamValueQueue* q = data.inputParameterChanges->getParameterData(i);
-        if (!q) continue;
-        const ParamID pid = q->getParameterId();
-        const int32 cnt = q->getPointCount();
-        if (cnt <= 0 || pid >= (ParamID)obct::kNumParams) continue;
-        int32 offset = 0;
-        ParamValue value = 0;
-        if (q->getPoint(cnt - 1, offset, value) == kResultTrue)
-          synth_.setParam((int)pid, obct::normToPlain((int)pid, (float)value));
-      }
-    }
-
-    if (data.numSamples <= 0 || data.numOutputs < 1 || data.outputs[0].numChannels < 2) return kResultOk;
+    if (data.numSamples <= 0 || data.numOutputs < 1 || !data.outputs ||
+        data.outputs[0].numChannels < 2 || !data.outputs[0].channelBuffers32 ||
+        !data.outputs[0].channelBuffers32[0] || !data.outputs[0].channelBuffers32[1])
+      return kResultOk;
     float* outL = data.outputs[0].channelBuffers32[0];
     float* outR = data.outputs[0].channelBuffers32[1];
     const int32 total = data.numSamples;
@@ -112,16 +99,71 @@ class ObctProcessor : public AudioEffect {
     };
     fetch();
 
+    // Apply automation at its actual sample offset. The previous implementation
+    // collapsed every queue to its final value and applied it at block start,
+    // which made fast modulation and host automation sound stepped or misplaced.
+    IParameterChanges* params = data.inputParameterChanges;
+    auto applyParametersAt = [&](int32 offset) {
+      if (!params) return;
+      const int32 queues = params->getParameterCount();
+      for (int32 qi = 0; qi < queues; ++qi) {
+        IParamValueQueue* queue = params->getParameterData(qi);
+        if (!queue) continue;
+        const ParamID pid = queue->getParameterId();
+        if (pid >= (ParamID)obct::kNumParams) continue;
+        const int32 points = queue->getPointCount();
+        for (int32 pi = 0; pi < points; ++pi) {
+          int32 pointOffset = 0;
+          ParamValue value = 0.0;
+          if (queue->getPoint(pi, pointOffset, value) == kResultTrue &&
+              pointOffset == offset) {
+            synth_.setParam((int)pid,
+                            obct::normToPlain((int)pid, (float)value));
+          }
+        }
+      }
+    };
+    auto nextParameterOffset = [&](int32 after) {
+      int32 next = total;
+      if (!params) return next;
+      const int32 queues = params->getParameterCount();
+      for (int32 qi = 0; qi < queues; ++qi) {
+        IParamValueQueue* queue = params->getParameterData(qi);
+        if (!queue) continue;
+        const int32 points = queue->getPointCount();
+        for (int32 pi = 0; pi < points; ++pi) {
+          int32 pointOffset = 0;
+          ParamValue value = 0.0;
+          if (queue->getPoint(pi, pointOffset, value) == kResultTrue &&
+              pointOffset > after && pointOffset < next)
+            next = pointOffset;
+        }
+      }
+      return next;
+    };
+
     int32 pos = 0;
+    applyParametersAt(0);
     while (pos < total) {
       while (have && ev.sampleOffset <= pos) {
         handleEvent(ev);
         ++ei;
         fetch();
       }
-      const int32 end = have ? std::min<int32>(total, ev.sampleOffset) : total;
-      synth_.process(outL + pos, outR + pos, end - pos);
-      pos = end;
+      const int32 eventEnd = have ? std::max<int32>(pos, std::min<int32>(total, ev.sampleOffset)) : total;
+      const int32 paramEnd = nextParameterOffset(pos);
+      const int32 end = std::min(eventEnd, paramEnd);
+      if (end > pos) {
+        synth_.process(outL + pos, outR + pos, end - pos);
+        pos = end;
+      } else if (paramEnd == pos) {
+        applyParametersAt(pos);
+      } else if (have && ev.sampleOffset <= pos) {
+        continue;
+      } else {
+        break;
+      }
+      if (pos < total) applyParametersAt(pos);
     }
     data.outputs[0].silenceFlags = 0;
     return kResultOk;
